@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comment DM</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1c1b19;--mute:#6b6862;--line:#dedbd4;--accent:#c2410c}
+@media (prefers-color-scheme:dark){:root{--bg:#161513;--card:#201f1c;--ink:#f1efea;--mute:#a5a199;--line:#38362f;--accent:#fb923c}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:0 auto;padding:24px 16px 60px}
+h1{font-size:24px;margin:0}h2{font-size:17px;margin:28px 0 10px}p{margin:4px 0}.mute{color:var(--mute)}
+[hidden]{display:none!important}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+label{display:block;font-weight:600;font-size:13px;margin-top:10px}
+input,textarea,select{box-sizing:border-box;width:100%;margin-top:4px;padding:8px 10px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px}
+textarea{min-height:76px;resize:vertical}
+.row{display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.row label{display:flex;gap:8px;align-items:center;margin:0;margin-right:auto}.row input{width:auto;margin:0}
+button{font:inherit;font-weight:600;padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
+button.main{background:var(--accent);border-color:var(--accent);color:var(--bg)}
+#answer{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px}
+.log{border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<main>
+<h1>Comment DM</h1>
+<p id="status" class="mute" role="status">Automatic Instagram replies you host yourself.</p>
+
+<form id="login" class="card">
+  <label>Supabase project URL<input id="url" type="url" placeholder="https://xxxx.supabase.co" required></label>
+  <label>Publishable key<input id="key" required></label>
+  <label>Email<input id="email" type="email" autocomplete="username" required></label>
+  <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+  <div class="row"><button type="button" id="demo">Try the demo</button><button class="main">Sign in</button></div>
+</form>
+
+<div id="app" hidden>
+  <h2>Test a message</h2>
+  <div class="card">
+    <label>Type<select id="tSource"><option value="comment">Comment</option><option value="dm">Direct message</option></select></label>
+    <label>What someone writes<input id="tText" placeholder="🔥"></label>
+    <p id="answer" class="mute">Type something to see what would be sent. Nothing is sent from here.</p>
+  </div>
+  <h2>Your replies</h2>
+  <div id="rules"></div>
+  <button id="add">+ New reply</button>
+  <h2>Sent</h2>
+  <div id="log" class="card mute">Nothing yet.</div>
+</div>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let store, rules = [];
+
+// same matching as the server function
+const matches = (text, keyword) => {
+  const k = keyword.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return k !== "" && new RegExp(`(^|[^\\p{L}\\p{N}])${k}($|[^\\p{L}\\p{N}])`, "iu").test(text);
+};
+
+function test() {
+  const text = $("tText").value, source = $("tSource").value;
+  if (!text) { $("answer").textContent = "Type something to see what would be sent. Nothing is sent from here."; return; }
+  const fits = rules.filter((r) => r.source === source && matches(text, r.keyword));
+  const r = fits.find((x) => x.post_url) ?? fits[0];
+  $("answer").textContent = !r ? "No reply matches." :
+    `DM: ${r.dm_text}` + (r.button_url ? `\nButton: ${r.button_label || "Open link"} → ${r.button_url}` : "") + (r.public_reply && source === "comment" ? `\nPublic reply: ${r.public_reply}` : "") +
+    (r.post_url ? `\nOnly on: ${r.post_url}` : "") + (r.active ? "" : "\n(This reply is switched off.)");
+}
+$("tText").oninput = $("tSource").onchange = test;
+
+function card(rule) {
+  const source = el("select", {}, el("option", { value: "comment", textContent: "A comment on a post" }), el("option", { value: "dm", textContent: "A direct message to me" }));
+  source.value = rule.source || "comment";
+  const keyword = el("input", { value: rule.keyword || "", placeholder: "🔥 or a word" });
+  const post = el("input", { value: rule.post_url || "", placeholder: "Post link (empty = 5 latest posts)" });
+  const dm = el("textarea", { value: rule.dm_text || "", maxLength: 900 });
+  const pub = el("input", { value: rule.public_reply || "", placeholder: "Optional" });
+  const bUrl = el("input", { type: "url", value: rule.button_url || "", placeholder: "https://… (empty = no button)" });
+  const bLabel = el("input", { value: rule.button_label || "", maxLength: 20, placeholder: "Open link" });
+  const active = el("input", { type: "checkbox", checked: !!rule.active });
+  const del = el("button", { textContent: "Delete" }), save = el("button", { className: "main", textContent: "Save" });
+  const note = el("p", { className: "mute" });
+  const postL = el("label", {}, "Which post", post), pubL = el("label", {}, "Public reply under the comment", pub);
+  const sync = () => { postL.hidden = pubL.hidden = source.value === "dm"; };
+  source.onchange = sync; sync();
+  const box = el("div", { className: "card" },
+    el("label", {}, "When someone sends", source), el("label", {}, "Containing", keyword), postL,
+    el("label", {}, "Send them this DM", dm), el("label", {}, "Button link", bUrl), el("label", {}, "Button text", bLabel), pubL,
+    el("div", { className: "row" }, el("label", {}, active, "Switched on"), del, save), note);
+
+  save.onclick = async () => {
+    if (!keyword.value.trim() || !dm.value.trim()) { note.textContent = "Add a trigger word and a DM first."; return; }
+    if (bUrl.value.trim() && !bUrl.value.trim().startsWith("https://")) { note.textContent = "The button link has to start with https://"; return; }
+    if (bUrl.value.trim() && dm.value.trim().length > 640) { note.textContent = "With a button, the DM can be at most 640 characters."; return; }
+    const isDm = source.value === "dm";
+    try {
+      const saved = await store.save({ id: rule.id, source: source.value, keyword: keyword.value.trim(),
+        post_url: isDm ? null : post.value.trim() || null, dm_text: dm.value.trim(),
+        public_reply: isDm ? null : pub.value.trim() || null, active: active.checked,
+        button_url: bUrl.value.trim() || null, button_label: bLabel.value.trim() || null });
+      rules = rules.filter((r) => r.id !== saved.id).concat(saved);
+      rule = saved; note.textContent = "Saved"; test();
+    } catch (e) { note.textContent = "Not saved: " + e.message; }
+  };
+  del.onclick = async () => {
+    if (del.textContent === "Delete") { del.textContent = "Click again to delete"; return; }
+    try {
+      if (rule.id) await store.remove(rule.id);
+      rules = rules.filter((r) => r.id !== rule.id); box.remove(); test();
+    } catch (e) { note.textContent = "Not deleted: " + e.message; }
+  };
+  return box;
+}
+
+async function show(next, message) {
+  store = next;
+  const data = await store.load();
+  rules = data.rules;
+  $("rules").replaceChildren(...rules.map(card));
+  if (data.log.length) $("log").replaceChildren(...data.log.map((l) => el("div", { className: "log" },
+    el("p", { textContent: `@${l.username} · ${l.status} · ${new Date(l.created_at).toLocaleString()}` }),
+    el("p", { className: "mute", textContent: l.error || l.comment_text || "" }))));
+  $("status").textContent = message ?? data.status;
+  $("login").hidden = true; $("app").hidden = false;
+}
+$("add").onclick = () => $("rules").append(card({}));
+
+$("demo").onclick = () => {
+  let id = 1;
+  show({
+    load: async () => ({ log: [], rules: [{ id: 1, source: "comment", keyword: "🔥", post_url: null, active: true,
+      dm_text: "Hey! Here is your free download 🔥", button_url: "https://example.com/track", button_label: "Download", public_reply: "Check your DMs 🙌" }] }),
+    save: async (r) => ({ ...r, id: r.id ?? ++id }),
+    remove: async () => {},
+  }, "Demo: changes disappear when you reload, and nothing is sent.");
+};
+
+try { $("url").value = localStorage.getItem("cdm-url") ?? ""; $("key").value = localStorage.getItem("cdm-key") ?? ""; } catch {}
+
+$("login").onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    const { createClient } = await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm");
+    const sb = createClient($("url").value.trim(), $("key").value.trim());
+    const ok = ({ data, error }) => { if (error) throw error; return data; };
+    ok(await sb.auth.signInWithPassword({ email: $("email").value, password: $("password").value }));
+    try { localStorage.setItem("cdm-url", $("url").value.trim()); localStorage.setItem("cdm-key", $("key").value.trim()); } catch {}
+    await show({
+      load: async () => {
+        const list = ok(await sb.from("rules").select("*").order("id"));
+        const log = ok(await sb.from("dm_log").select("*").order("created_at", { ascending: false }).limit(30));
+        const row = ok(await sb.from("settings").select("value").eq("key", "last_run").maybeSingle());
+        let last = {}; try { last = JSON.parse(row.value); } catch {}
+        const problem = last.error || last.errors?.[0] || last.skipped;
+        return { rules: list, log, status: problem ? "Last check: " + problem : "Signed in. Checking every minute." };
+      },
+      save: async ({ id, ...r }) => ok(await (id ? sb.from("rules").update(r).eq("id", id) : sb.from("rules").insert(r)).select().single()),
+      remove: async (id) => { ok(await sb.from("rules").delete().eq("id", id)); },
+    });
+  } catch (e) { $("status").textContent = "Couldn't sign in: " + e.message; }
+};
+</script>
+</body>
+</html>
